@@ -1,0 +1,6 @@
+*.sqlite
+*.sqlite-*
+*.sqlite.pending
+/BTN-BNSP
+/BTN-BNSP.exe
+/dist/
