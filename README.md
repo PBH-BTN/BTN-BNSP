@@ -2,7 +2,32 @@
 
 Sparkle BTN 的 BitTorrent 扩展协议采集节点。通过 BEP 51 和入站 DHT 请求发现 infohash，限速执行 DHT 和 Tracker 宣告。仅接收入站 TCP 握手，读取 BEP 10 的扩展名后断开。同一 IP 冷却 600 秒。单独向 DHT 返回的 Peer 请求 BEP 9 元数据，校验 infohash 后提取公开种子的名称和总大小，不下载文件内容。
 
-## 运行
+## Docker Compose 部署
+
+在已克隆的仓库目录中，首次启动和后续升级都执行：
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+访问 http://127.0.0.1:8080/ 查看仪表盘。请放行并转发 6881 的 TCP 和 UDP 端口。管理端口仅映射到本机，远程 Sparkle 请通过 HTTPS 反向代理访问。
+
+首次启动自动生成节点令牌。运行以下命令读取令牌，填入 Sparkle 后台「应用 → BT 扩展协议分析」的节点配置，请勿公开：
+
+```sh
+docker compose exec bnsp cat /data/token
+```
+
+SQLite 和自动生成的令牌保存在命名卷 `data`，重建容器时保留。`docker compose down -v` 会删除该卷。每个节点使用独立的卷。
+
+可选配置写在仓库根目录的 `.env`，修改后重新执行启动命令：
+
+- `BNSP_PORT` 默认 6881，同时更改 TCP、UDP 监听端口、宿主机映射和对外宣告端口。
+- `BNSP_WEB_PORT` 默认 8080，设置本机管理端口。
+- `BNSP_TOKEN` 指定已有令牌时优先使用该值，跳过自动生成。此时以配置值为准，卷内旧令牌不会被覆盖。
+
+## 直接运行
 
 从 Actions 的 Build 任务下载对应系统的 artifact，或运行 `go build -o btn-bnsp .`。为每个节点设置独立的环境变量 `BNSP_TOKEN`（16–256 个不含空格的可打印 ASCII 字符，建议随机生成），然后启动：
 
