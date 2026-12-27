@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -190,32 +189,27 @@ func (c *collector) web(token string) http.Handler {
 }
 
 func main() {
-	port := flag.Int("port", 6881, "TCP peer and UDP DHT port")
-	web := flag.String("web", "127.0.0.1:8080", "dashboard and collection listener")
-	trackers := flag.String("trackers", "udp://tracker.opentrackr.org:1337/announce", "comma-separated tracker URLs")
-	path := flag.String("db", "torrents.sqlite", "local SQLite file")
-	flag.Parse()
-	token := os.Getenv("BNSP_TOKEN")
-	if !regexp.MustCompile(`^[!-~]{16,256}$`).MatchString(token) || *port < 1 || *port > 65535 {
-		log.Fatal("set BNSP_TOKEN (16-256 printable ASCII characters, no spaces) and a valid port")
+	cfg, err := loadConfig(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
 	}
 	copy(peerID[:], "-BTBNSP-")
 	rand.Read(peerID[8:])
 	c := newCollector()
-	c.catalog = &catalog{path: *path}
+	c.catalog = &catalog{path: cfg.DB}
 	if err := c.catalog.open(); err != nil {
 		log.Fatal(err)
 	}
-	c.policy = policy{true, strings.Split(*trackers, ","), 10}
-	listener, err := net.ListenTCP("tcp", &net.TCPAddr{Port: *port})
+	c.policy = cfg.Policy
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{Port: cfg.Port})
 	if err != nil {
 		log.Fatal(err)
 	}
 	go func() {
-		srv := http.Server{Addr: *web, Handler: c.web(token), ReadTimeout: 5 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second}
+		srv := http.Server{Addr: cfg.Web, Handler: c.web(cfg.Token), ReadTimeout: 5 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second}
 		log.Fatal(srv.ListenAndServe())
 	}()
-	go c.crawl(*port)
+	go c.crawl(cfg.Port)
 	go func() {
 		for now := range time.Tick(time.Minute) {
 			c.Lock()

@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/anacrolix/dht/v2 v2.25.0
 	github.com/anacrolix/torrent v1.61.0
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
 
