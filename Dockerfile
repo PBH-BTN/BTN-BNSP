@@ -17,7 +17,7 @@ if [ -z "${BNSP_TOKEN:-}" ]; then
         od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /data/token.tmp
         mv /data/token.tmp /data/token
     fi
-    export BNSP_TOKEN="$(cat /data/token)"
+    export BNSP_GENERATED_TOKEN="$(cat /data/token)"
 fi
 exec btn-bnsp -db /data/torrents.sqlite -web :8080 -port "${BNSP_PORT:-6881}" "$@"
 EOF

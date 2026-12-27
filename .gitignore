@@ -5,3 +5,4 @@
 /BTN-BNSP.exe
 /dist/
 /.env
+/config.local.yml
