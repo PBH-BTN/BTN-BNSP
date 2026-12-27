@@ -154,7 +154,7 @@ func (c *collector) web(token string) http.Handler {
 			return
 		}
 		if r.PathValue("action") == "catalog" && c.catalog != nil {
-			c.catalog.download(w)
+			c.catalog.download(w, r)
 			return
 		}
 		var config *policy

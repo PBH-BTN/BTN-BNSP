@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"database/sql"
 	"encoding/hex"
 	"io"
@@ -86,7 +87,7 @@ func (s *catalog) rotate(path string) error {
 	return s.open()
 }
 
-func (s *catalog) download(w http.ResponseWriter) {
+func (s *catalog) download(w http.ResponseWriter, r *http.Request) {
 	if !s.sending.TryLock() {
 		w.WriteHeader(409)
 		return
@@ -116,10 +117,30 @@ func (s *catalog) download(w http.ResponseWriter) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.sqlite3")
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	n, err := io.Copy(w, file)
+	w.Header().Add("Vary", "Accept-Encoding")
+	var dst io.Writer = w
+	var compressed *gzip.Writer
+	for encoding := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			compressed = gzip.NewWriter(w)
+			dst = compressed
+			break
+		}
+	}
+	if compressed == nil {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	n, err := io.Copy(dst, file)
 	file.Close()
-	if err == nil && n == info.Size() && http.NewResponseController(w).Flush() == nil {
+	if err != nil || n != info.Size() {
+		return
+	}
+	// The final compressed block and checksum must reach the response before cleanup.
+	if compressed != nil && compressed.Close() != nil {
+		return
+	}
+	if http.NewResponseController(w).Flush() == nil {
 		if os.Remove(path) != nil {
 			log.Print("catalog cleanup failed")
 		}

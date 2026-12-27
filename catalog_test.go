@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/binary"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -64,6 +67,56 @@ func TestCatalogRotation(t *testing.T) {
 	s.record([20]byte{2}, "next", 100)
 	if get("test").Code != 200 {
 		t.Fatal("next transfer")
+	}
+}
+
+type brokenResponse struct{ *httptest.ResponseRecorder }
+
+func (brokenResponse) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestCompressedCatalogRetry(t *testing.T) {
+	c := newCollector()
+	s := &catalog{path: filepath.Join(t.TempDir(), "torrents.sqlite")}
+	c.catalog = s
+	if err := s.open(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.db.Close() }()
+	s.record([20]byte{1}, "sample", 987)
+	h := c.web("test")
+	send := func(w http.ResponseWriter, encoding string) {
+		r := httptest.NewRequest("POST", "/v1/catalog", nil)
+		r.Header.Set("Authorization", "Bearer test")
+		r.Header.Set("Accept-Encoding", encoding)
+		h.ServeHTTP(w, r)
+	}
+	send(brokenResponse{httptest.NewRecorder()}, "gzip")
+	pending, err := os.ReadFile(s.path + ".pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.record([20]byte{2}, "next", 100)
+	w := httptest.NewRecorder()
+	send(w, "br, gzip")
+	if w.Code != 200 || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Content-Length") != "" {
+		t.Fatal("expected streaming gzip")
+	}
+	gz, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	data, err := io.ReadAll(gz)
+	if err != nil || !bytes.Equal(pending, data) {
+		t.Fatal("invalid snapshot", err)
+	}
+	if _, err := os.Stat(s.path + ".pending"); !os.IsNotExist(err) {
+		t.Fatal("snapshot retained")
+	}
+	w = httptest.NewRecorder()
+	send(w, "gzip;q=0")
+	if w.Code != 200 || !bytes.HasPrefix(w.Body.Bytes(), []byte("SQLite format 3")) {
+		t.Fatal("raw fallback")
 	}
 }
 
