@@ -78,6 +78,6 @@ SQLite 和自动生成的令牌保存在命名卷 `data`，重建容器时保留
 两个 POST 请求均使用 Authorization Bearer 认证。空数据返回 204。无需回执。
 
 - `/v1/snapshot` 接受可选 JSON，如 `{"enabled":true,"seconds":10,"trackers":[]}`，空列表表示仅 DHT。返回最早一个 UTC 小时的 `id`、`hour`（Unix 小时）和 `counts`，取出后重置该批次。进程内仪表盘累计值保留到重启。
-- `/v1/catalog` 返回 SQLite 文件。表为 `torrents(info_hash TEXT PRIMARY KEY, name TEXT, size INTEGER)`，未拿到元数据时后两列为空。传输期间新观测写入新库。发送成功即删除旧库，传输失败时保留一个 .pending 文件供重试。每个库上限约 240 MiB，满后等待拉取。每个目录只运行一个节点。
+- `/v1/catalog` 返回 SQLite 文件。请求带 `Accept-Encoding: gzip` 时流式压缩并返回 `Content-Encoding: gzip`，不生成压缩文件。旧客户端仍可下载原始 SQLite。表为 `torrents(info_hash TEXT PRIMARY KEY, name TEXT, size INTEGER)`，未拿到元数据时后两列为空。传输期间新观测写入新库。发送成功即删除旧库，传输失败时保留一个 .pending 文件供重试。每个库上限约 240 MiB，满后等待拉取。每个目录只运行一个节点。
 
 DHT 队列有容量限制。元数据获取每个宣告最多尝试三个候选 Peer，超过 4 MiB 或哈希不符时跳过。仅部署在允许公开 DHT 和 Tracker 通信的网络中。
