@@ -160,9 +160,9 @@ func (c *collector) web(token string) http.Handler {
 		var config *policy
 		if r.PathValue("action") == "snapshot" && r.ContentLength != 0 {
 			config = new(policy)
-			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 			if decoder.Decode(config) != nil || decoder.Decode(new(policy)) != io.EOF ||
-				config.Seconds < 5 || config.Seconds > 3600 || len(config.Trackers) > 8 {
+				config.Seconds < 5 || config.Seconds > 3600 {
 				w.WriteHeader(400)
 				return
 			}
