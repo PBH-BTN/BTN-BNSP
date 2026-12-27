@@ -14,6 +14,20 @@ import (
 	"github.com/anacrolix/torrent/tracker"
 )
 
+func (c *collector) fetchMetadata(hash [20]byte, peer dht.Peer) bool {
+	c.metaActive.Add(1)
+	defer c.metaActive.Add(-1)
+	log.Printf("metadata start hash=%x peer=%s", hash, peer.String())
+	if c.catalog.fetch(hash, peer) {
+		c.metaOK.Add(1)
+		log.Printf("metadata ok hash=%x peer=%s", hash, peer.String())
+		return true
+	}
+	c.metaFail.Add(1)
+	log.Printf("metadata failed hash=%x peer=%s", hash, peer.String())
+	return false
+}
+
 func (c *collector) crawl(port int) {
 	cfg := dht.NewDefaultServerConfig()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
@@ -27,11 +41,11 @@ func (c *collector) crawl(port int) {
 		hash [20]byte
 		peer dht.Peer
 	}
-	fetchJobs := make(chan fetchJob, 512)
-	for i := 0; i < 16; i++ {
+	fetchJobs := make(chan fetchJob, 4096)
+	for i := 0; i < 1024; i++ {
 		go func() {
 			for job := range fetchJobs {
-				c.catalog.fetch(job.hash, job.peer)
+				c.fetchMetadata(job.hash, job.peer)
 			}
 		}()
 	}
@@ -133,7 +147,7 @@ func (c *collector) crawl(port int) {
 				defer close(candidates)
 				go func() {
 					for peer := range candidates {
-						if c.catalog.fetch(hash, peer) {
+						if c.fetchMetadata(hash, peer) {
 							return
 						}
 					}

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent/bencode"
@@ -46,6 +47,7 @@ type collector struct {
 	live                            map[int64]map[string]int
 	catalog                         *catalog
 	handshakes, announces, failures int
+	metaActive, metaOK, metaFail    atomic.Int64
 }
 
 func newCollector() *collector {
@@ -128,7 +130,8 @@ var page = template.Must(template.New("status").Parse(`<!doctype html><meta char
 <style>body{font:16px system-ui;max-width:44rem;margin:5vh auto;padding:1rem;background:#111827;color:#eef}h1,b{color:#5eead4}td{padding:.4rem 2rem .4rem 0}</style>
 <h1>BTN-BNSP</h1>
 <p>{{if not .Seconds}}Waiting for Sparkle policy{{else if .Enabled}}Collecting · {{.Seconds}}s interval · {{.Trackers}} trackers{{else}}Paused by Sparkle{{end}}</p>
-Announce attempts <b>{{.Attempts}}</b> · Tracker errors <b>{{.Errors}}</b> · Handshakes <b>{{.Total}}</b> · Cooling down <b>{{.Blocked}}</b>
+Announce attempts <b>{{.Attempts}}</b> · Tracker errors <b>{{.Errors}}</b> · Handshakes <b>{{.Total}}</b> · Cooling down <b>{{.Blocked}}</b><br>
+Metadata fetching <b>{{.MetaActive}}</b> · Succeeded <b>{{.MetaOK}}</b> · Failed <b>{{.MetaFail}}</b>
 <h2>Pending observations</h2><table>{{range $key,$value:=.Counts}}<tr><td>{{$key}}</td><td>{{$value}}</td></tr>{{else}}No observations yet{{end}}</table>`))
 
 func (c *collector) web(token string) http.Handler {
@@ -144,6 +147,7 @@ func (c *collector) web(token string) http.Handler {
 		data := map[string]any{
 			"Enabled": c.policy.Enabled, "Seconds": c.policy.Seconds, "Trackers": len(c.policy.Trackers),
 			"Counts": totals, "Attempts": c.announces, "Errors": c.failures, "Total": c.handshakes, "Blocked": len(c.blocked),
+			"MetaActive": c.metaActive.Load(), "MetaOK": c.metaOK.Load(), "MetaFail": c.metaFail.Load(),
 		}
 		c.Unlock()
 		page.Execute(w, data)
