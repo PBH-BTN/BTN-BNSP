@@ -1,0 +1,16 @@
+services:
+  bnsp:
+    build: .
+    restart: unless-stopped
+    environment:
+      BNSP_TOKEN: "${BNSP_TOKEN:-}"
+      BNSP_PORT: "${BNSP_PORT:-6881}"
+    ports:
+      - "${BNSP_PORT:-6881}:${BNSP_PORT:-6881}/tcp"
+      - "${BNSP_PORT:-6881}:${BNSP_PORT:-6881}/udp"
+      - "127.0.0.1:${BNSP_WEB_PORT:-8080}:8080"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
