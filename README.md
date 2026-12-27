@@ -11,6 +11,16 @@ git pull
 docker compose up -d --build
 ```
 
+也可以直接使用 [GHCR 镜像](https://github.com/orgs/PBH-BTN/packages/container/package/btn-bnsp)，免去本地编译：
+
+```sh
+git pull
+docker compose pull bnsp
+docker compose up -d --no-build
+```
+
+推送到 `master` 或在该分支手动运行 Build 时，测试和二进制构建全部通过后，GitHub Actions 将 Linux amd64、arm64 镜像发布为 `ghcr.io/pbh-btn/btn-bnsp:latest`，并保留 `sha-<完整提交哈希>` 标签。若包为私有，请先用有读取权限的账号登录 GHCR。
+
 访问 http://127.0.0.1:8080/ 查看仪表盘。请放行并转发 6881 的 TCP 和 UDP 端口。管理端口仅映射到本机，远程 Sparkle 请通过 HTTPS 反向代理访问。
 
 默认配置下首次启动自动生成节点令牌。运行以下命令读取令牌，填入 Sparkle 后台「应用 → BT 扩展协议分析」的节点配置，请勿公开：
