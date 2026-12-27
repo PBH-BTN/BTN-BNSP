@@ -42,9 +42,15 @@ type policy struct {
 	AnnounceConcurrency  int      `json:"announceConcurrency,omitempty"`
 	AnnounceQueue        int      `json:"announceQueue,omitempty"`
 	ObservedQueue        int      `json:"observedQueue,omitempty"`
-	DhtPeers             int      `json:"dhtPeers,omitempty"`
-	TrackerPeers         int      `json:"trackerPeers,omitempty"`
-	HandshakeConcurrency int      `json:"handshakeConcurrency,omitempty"`
+	DhtPeers                int      `json:"dhtPeers,omitempty"`
+	TrackerPeers            int      `json:"trackerPeers,omitempty"`
+	HandshakeConcurrency    int      `json:"handshakeConcurrency,omitempty"`
+	MetadataDialSeconds     int      `json:"metadataDialSeconds,omitempty"`
+	MetadataPieceSeconds    int      `json:"metadataPieceSeconds,omitempty"`
+	MetadataTotalSeconds    int      `json:"metadataTotalSeconds,omitempty"`
+	TrackerTimeoutSeconds   int      `json:"trackerTimeoutSeconds,omitempty"`
+	DhtAnnounceSeconds      int      `json:"dhtAnnounceSeconds,omitempty"`
+	HandshakeTimeoutSeconds int      `json:"handshakeTimeoutSeconds,omitempty"`
 }
 
 func (p *policy) normalize() {
@@ -72,6 +78,24 @@ func (p *policy) normalize() {
 	if p.HandshakeConcurrency <= 0 {
 		p.HandshakeConcurrency = 256
 	}
+	if p.MetadataDialSeconds <= 0 {
+		p.MetadataDialSeconds = 5
+	}
+	if p.MetadataPieceSeconds <= 0 {
+		p.MetadataPieceSeconds = 10
+	}
+	if p.MetadataTotalSeconds <= 0 {
+		p.MetadataTotalSeconds = 60
+	}
+	if p.TrackerTimeoutSeconds <= 0 {
+		p.TrackerTimeoutSeconds = 8
+	}
+	if p.DhtAnnounceSeconds <= 0 {
+		p.DhtAnnounceSeconds = 30
+	}
+	if p.HandshakeTimeoutSeconds <= 0 {
+		p.HandshakeTimeoutSeconds = 8
+	}
 }
 
 func (p policy) equal(o policy) bool {
@@ -85,6 +109,12 @@ func (p policy) equal(o policy) bool {
 		p.DhtPeers == o.DhtPeers &&
 		p.TrackerPeers == o.TrackerPeers &&
 		p.HandshakeConcurrency == o.HandshakeConcurrency &&
+		p.MetadataDialSeconds == o.MetadataDialSeconds &&
+		p.MetadataPieceSeconds == o.MetadataPieceSeconds &&
+		p.MetadataTotalSeconds == o.MetadataTotalSeconds &&
+		p.TrackerTimeoutSeconds == o.TrackerTimeoutSeconds &&
+		p.DhtAnnounceSeconds == o.DhtAnnounceSeconds &&
+		p.HandshakeTimeoutSeconds == o.HandshakeTimeoutSeconds &&
 		slices.Equal(p.Trackers, o.Trackers)
 }
 
@@ -118,7 +148,12 @@ func (c *collector) accept(ip string, now time.Time) bool {
 
 func (c *collector) handle(conn net.Conn, ip string) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(8 * time.Second))
+	p, _ := c.currentPolicy()
+	timeout := time.Duration(p.HandshakeTimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 8 * time.Second
+	}
+	conn.SetDeadline(time.Now().Add(timeout))
 	var h [68]byte
 	if _, err := io.ReadFull(conn, h[:]); err != nil || string(h[:20]) != "\x13BitTorrent protocol" {
 		return

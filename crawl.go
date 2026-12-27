@@ -72,17 +72,22 @@ func (c *collector) currentPolicy() (policy, chan struct{}) {
 }
 
 func (c *collector) fetchMetadata(hash [20]byte, peer dht.Peer) bool {
+	p, _ := c.currentPolicy()
+	dialT := time.Duration(p.MetadataDialSeconds) * time.Second
+	pieceT := time.Duration(p.MetadataPieceSeconds) * time.Second
+	totalT := time.Duration(p.MetadataTotalSeconds) * time.Second
 	c.metaActive.Add(1)
 	defer c.metaActive.Add(-1)
 	log.Printf("metadata start hash=%x peer=%s", hash, peer.String())
-	if c.catalog.fetch(hash, peer) {
+	if ok, reason := c.catalog.fetchWithTimeouts(hash, peer, dialT, pieceT, totalT); ok {
 		c.metaOK.Add(1)
 		log.Printf("metadata ok hash=%x peer=%s", hash, peer.String())
 		return true
+	} else {
+		c.metaFail.Add(1)
+		log.Printf("metadata failed hash=%x peer=%s reason=%s", hash, peer.String(), reason)
+		return false
 	}
-	c.metaFail.Add(1)
-	log.Printf("metadata failed hash=%x peer=%s", hash, peer.String())
-	return false
 }
 
 func (c *collector) crawl(port int) {
@@ -145,9 +150,13 @@ func (c *collector) crawl(port int) {
 				if dhtLimit <= 0 {
 					dhtLimit = 16
 				}
+				dhtTimeout := time.Duration(p.DhtAnnounceSeconds) * time.Second
+				if dhtTimeout <= 0 {
+					dhtTimeout = 30 * time.Second
+				}
 				go func() {
 					defer a.Close()
-					timeout := time.After(30 * time.Second)
+					timeout := time.After(dhtTimeout)
 					remaining := dhtLimit
 					for remaining > 0 {
 						select {
@@ -183,7 +192,11 @@ func (c *collector) crawl(port int) {
 				if strings.TrimSpace(raw) == "" {
 					continue
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				trackerTimeout := time.Duration(p.TrackerTimeoutSeconds) * time.Second
+				if trackerTimeout <= 0 {
+					trackerTimeout = 8 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), trackerTimeout)
 				resp, err := (tracker.Announce{Context: ctx, TrackerUrl: strings.TrimSpace(raw), UserAgent: client, Request: tracker.AnnounceRequest{PeerId: peerID, InfoHash: hash, Port: uint16(port), Left: 1, Event: tracker.Started}}).Do()
 				cancel()
 				if err != nil {
