@@ -7,12 +7,69 @@ import (
 	random "math/rand/v2"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anacrolix/dht/v2"
 	"github.com/anacrolix/dht/v2/krpc"
 	"github.com/anacrolix/torrent/tracker"
 )
+
+type dynamicPool[T any] struct {
+	mu       sync.Mutex
+	queue    []T
+	running  int
+	maxQueue func() int
+	maxWork  func() int
+	fn       func(T)
+}
+
+func (p *dynamicPool[T]) enqueue(item T) {
+	p.mu.Lock()
+	limitQ := p.maxQueue()
+	if limitQ <= 0 {
+		limitQ = 1
+	}
+	if len(p.queue) >= limitQ {
+		p.mu.Unlock()
+		return
+	}
+	p.queue = append(p.queue, item)
+	limitW := p.maxWork()
+	if limitW <= 0 {
+		limitW = 1
+	}
+	if p.running < limitW {
+		p.running++
+		go p.worker()
+	}
+	p.mu.Unlock()
+}
+
+func (p *dynamicPool[T]) worker() {
+	for {
+		p.mu.Lock()
+		limitW := p.maxWork()
+		if limitW <= 0 {
+			limitW = 1
+		}
+		if len(p.queue) == 0 || p.running > limitW {
+			p.running--
+			p.mu.Unlock()
+			return
+		}
+		item := p.queue[0]
+		p.queue = p.queue[1:]
+		p.mu.Unlock()
+		p.fn(item)
+	}
+}
+
+func (c *collector) currentPolicy() (policy, chan struct{}) {
+	c.Lock()
+	defer c.Unlock()
+	return c.policy, c.policyChanged
+}
 
 func (c *collector) fetchMetadata(hash [20]byte, peer dht.Peer) bool {
 	c.metaActive.Add(1)
@@ -35,40 +92,124 @@ func (c *collector) crawl(port int) {
 		log.Fatal(err)
 	}
 	cfg.Conn = conn
-	queue := make(chan [20]byte, 256)
-	observed := make(chan [20]byte, 4096)
+
 	type fetchJob struct {
 		hash [20]byte
 		peer dht.Peer
 	}
-	fetchJobs := make(chan fetchJob, 4096)
-	for i := 0; i < 1024; i++ {
-		go func() {
-			for job := range fetchJobs {
-				c.fetchMetadata(job.hash, job.peer)
-			}
-		}()
+
+	metaPool := &dynamicPool[fetchJob]{
+		maxQueue: func() int { p, _ := c.currentPolicy(); return p.MetadataQueue },
+		maxWork:  func() int { p, _ := c.currentPolicy(); return p.MetadataWorkers },
+		fn:       func(job fetchJob) { c.fetchMetadata(job.hash, job.peer) },
 	}
-	go func() {
-		for hash := range observed {
-			c.catalog.record(hash, "", 0)
-		}
-	}()
+	observedPool := &dynamicPool[[20]byte]{
+		maxQueue: func() int { p, _ := c.currentPolicy(); return p.ObservedQueue },
+		maxWork:  func() int { return 1 },
+		fn:       func(hash [20]byte) { c.catalog.record(hash, "", 0) },
+	}
+
+	// A bounded FIFO avoids repeatedly advertising the same popular torrent.
+	var recentMu sync.Mutex
+	recent := map[[20]byte]bool{}
+	var history [8192][20]byte
+	index := 0
+
+	var server *dht.Server
+	announcePool := &dynamicPool[[20]byte]{
+		maxQueue: func() int { p, _ := c.currentPolicy(); return p.AnnounceQueue },
+		maxWork:  func() int { p, _ := c.currentPolicy(); return p.AnnounceConcurrency },
+		fn: func(hash [20]byte) {
+			p, changed := c.currentPolicy()
+			if !p.Enabled {
+				return
+			}
+			recentMu.Lock()
+			if recent[hash] {
+				recentMu.Unlock()
+				return
+			}
+			delete(recent, history[index])
+			history[index] = hash
+			recent[hash] = true
+			index = (index + 1) % len(history)
+			recentMu.Unlock()
+
+			c.Lock()
+			c.announces++
+			c.Unlock()
+
+			a, err := server.Announce(hash, port, false)
+			if err == nil {
+				dhtLimit := p.DhtPeers
+				if dhtLimit <= 0 {
+					dhtLimit = 16
+				}
+				go func() {
+					defer a.Close()
+					timeout := time.After(30 * time.Second)
+					remaining := dhtLimit
+					for remaining > 0 {
+						select {
+						case result, ok := <-a.Peers:
+							for _, peer := range result.Peers {
+								if remaining == 0 {
+									break
+								}
+								metaPool.enqueue(fetchJob{hash: hash, peer: peer})
+								remaining--
+							}
+							if !ok {
+								return
+							}
+						case <-timeout:
+							return
+						}
+					}
+				}()
+			}
+
+			trackerLimit := p.TrackerPeers
+			if trackerLimit <= 0 {
+				trackerLimit = 16
+			}
+		trackers:
+			for _, raw := range p.Trackers {
+				select {
+				case <-changed:
+					break trackers
+				default:
+				}
+				if strings.TrimSpace(raw) == "" {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				resp, err := (tracker.Announce{Context: ctx, TrackerUrl: strings.TrimSpace(raw), UserAgent: client, Request: tracker.AnnounceRequest{PeerId: peerID, InfoHash: hash, Port: uint16(port), Left: 1, Event: tracker.Started}}).Do()
+				cancel()
+				if err != nil {
+					c.Lock()
+					c.failures++
+					c.Unlock()
+				} else {
+					for i, peer := range resp.Peers {
+						if i >= trackerLimit {
+							break
+						}
+						metaPool.enqueue(fetchJob{hash: hash, peer: dht.Peer{IP: peer.IP, Port: peer.Port}})
+					}
+				}
+			}
+			c.waitForNextAnnounce(time.Now())
+		},
+	}
+
 	offer := func(hash [20]byte) {
-		c.Lock()
-		enabled := c.policy.Enabled
-		c.Unlock()
-		if !enabled || hash == [20]byte{} {
+		p, _ := c.currentPolicy()
+		if !p.Enabled || hash == [20]byte{} {
 			return
 		}
-		select {
-		case observed <- hash:
-		default:
-		}
-		select {
-		case queue <- hash:
-		default:
-		}
+		observedPool.enqueue(hash)
+		announcePool.enqueue(hash)
 	}
 	cfg.OnQuery = func(q *krpc.Msg, addr net.Addr) bool {
 		if q.A != nil && (q.Q == "get_peers" || q.Q == "announce_peer") {
@@ -79,25 +220,20 @@ func (c *collector) crawl(port int) {
 					if !q.A.ImpliedPort && q.A.Port != nil && *q.A.Port > 0 {
 						p = *q.A.Port
 					}
-					select {
-					case fetchJobs <- fetchJob{hash: q.A.InfoHash, peer: dht.Peer{IP: udpAddr.IP, Port: p}}:
-					default:
-					}
+					metaPool.enqueue(fetchJob{hash: q.A.InfoHash, peer: dht.Peer{IP: udpAddr.IP, Port: p}})
 				}
 			}
 		}
 		return true
 	}
-	server, err := dht.NewServer(cfg)
+	server, err = dht.NewServer(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
 	go func() {
 		for {
-			c.Lock()
-			active := c.policy.Enabled
-			c.Unlock()
-			if !active {
+			p, _ := c.currentPolicy()
+			if !p.Enabled {
 				time.Sleep(10 * time.Second)
 				continue
 			}
@@ -120,99 +256,15 @@ func (c *collector) crawl(port int) {
 			time.Sleep(30 * time.Second)
 		}
 	}()
-	// A bounded FIFO avoids repeatedly advertising the same popular torrent.
-	recent := map[[20]byte]bool{}
-	var history [8192][20]byte
-	index := 0
-	for hash := range queue {
-		c.Lock()
-		cfg, changed := c.policy, c.policyChanged
-		c.Unlock()
-		if !cfg.Enabled || recent[hash] {
-			continue
-		}
-		delete(recent, history[index])
-		history[index] = hash
-		recent[hash] = true
-		index = (index + 1) % len(history)
-		c.Lock()
-		c.announces++
-		c.Unlock()
-		a, err := server.Announce(hash, port, false)
-		if err == nil {
-			go func() {
-				defer a.Close()
-				timeout := time.After(30 * time.Second)
-				candidates := make(chan dht.Peer, 16)
-				defer close(candidates)
-				go func() {
-					for peer := range candidates {
-						if c.fetchMetadata(hash, peer) {
-							return
-						}
-					}
-				}()
-				remaining := 16
-				for remaining > 0 {
-					select {
-					case result, ok := <-a.Peers:
-						for _, peer := range result.Peers {
-							if remaining == 0 {
-								break
-							}
-							candidates <- peer
-							remaining--
-						}
-						if !ok {
-							return
-						}
-					case <-timeout:
-						return
-					}
-				}
-			}()
-		}
-	trackers:
-		for _, raw := range cfg.Trackers {
-			select {
-			case <-changed:
-				break trackers
-			default:
-			}
-			if strings.TrimSpace(raw) == "" {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			resp, err := (tracker.Announce{Context: ctx, TrackerUrl: strings.TrimSpace(raw), UserAgent: client, Request: tracker.AnnounceRequest{PeerId: peerID, InfoHash: hash, Port: uint16(port), Left: 1, Event: tracker.Started}}).Do()
-			cancel()
-			if err != nil {
-				c.Lock()
-				c.failures++
-				c.Unlock()
-			} else {
-				for i, peer := range resp.Peers {
-					if i >= 16 {
-						break
-					}
-					select {
-					case fetchJobs <- fetchJob{hash: hash, peer: dht.Peer{IP: peer.IP, Port: peer.Port}}:
-					default:
-					}
-				}
-			}
-		}
-		c.waitForNextAnnounce(time.Now())
-	}
+	select {}
 }
 
 // Recalculate the remaining delay when Sparkle changes the interval.
 func (c *collector) waitForNextAnnounce(last time.Time) {
 	for {
-		c.Lock()
-		cfg, changed := c.policy, c.policyChanged
-		c.Unlock()
-		delay := time.Duration(cfg.Seconds)*time.Second - time.Since(last)
-		if !cfg.Enabled || delay <= 0 {
+		p, changed := c.currentPolicy()
+		delay := time.Duration(p.Seconds)*time.Second - time.Since(last)
+		if !p.Enabled || delay <= 0 {
 			return
 		}
 		select {

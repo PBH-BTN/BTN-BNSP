@@ -34,9 +34,58 @@ type batch struct {
 }
 
 type policy struct {
-	Enabled  bool     `json:"enabled"`
-	Trackers []string `json:"trackers"`
-	Seconds  int      `json:"seconds"`
+	Enabled              bool     `json:"enabled"`
+	Trackers             []string `json:"trackers"`
+	Seconds              int      `json:"seconds"`
+	MetadataWorkers      int      `json:"metadataWorkers,omitempty"`
+	MetadataQueue        int      `json:"metadataQueue,omitempty"`
+	AnnounceConcurrency  int      `json:"announceConcurrency,omitempty"`
+	AnnounceQueue        int      `json:"announceQueue,omitempty"`
+	ObservedQueue        int      `json:"observedQueue,omitempty"`
+	DhtPeers             int      `json:"dhtPeers,omitempty"`
+	TrackerPeers         int      `json:"trackerPeers,omitempty"`
+	HandshakeConcurrency int      `json:"handshakeConcurrency,omitempty"`
+}
+
+func (p *policy) normalize() {
+	if p.MetadataWorkers <= 0 {
+		p.MetadataWorkers = 1024
+	}
+	if p.MetadataQueue <= 0 {
+		p.MetadataQueue = 4096
+	}
+	if p.AnnounceConcurrency <= 0 {
+		p.AnnounceConcurrency = 1
+	}
+	if p.AnnounceQueue <= 0 {
+		p.AnnounceQueue = 256
+	}
+	if p.ObservedQueue <= 0 {
+		p.ObservedQueue = 4096
+	}
+	if p.DhtPeers <= 0 {
+		p.DhtPeers = 16
+	}
+	if p.TrackerPeers <= 0 {
+		p.TrackerPeers = 16
+	}
+	if p.HandshakeConcurrency <= 0 {
+		p.HandshakeConcurrency = 256
+	}
+}
+
+func (p policy) equal(o policy) bool {
+	return p.Enabled == o.Enabled &&
+		p.Seconds == o.Seconds &&
+		p.MetadataWorkers == o.MetadataWorkers &&
+		p.MetadataQueue == o.MetadataQueue &&
+		p.AnnounceConcurrency == o.AnnounceConcurrency &&
+		p.AnnounceQueue == o.AnnounceQueue &&
+		p.ObservedQueue == o.ObservedQueue &&
+		p.DhtPeers == o.DhtPeers &&
+		p.TrackerPeers == o.TrackerPeers &&
+		p.HandshakeConcurrency == o.HandshakeConcurrency &&
+		slices.Equal(p.Trackers, o.Trackers)
 }
 
 type collector struct {
@@ -48,10 +97,13 @@ type collector struct {
 	catalog                         *catalog
 	handshakes, announces, failures int
 	metaActive, metaOK, metaFail    atomic.Int64
+	handshakeActive                 atomic.Int64
 }
 
 func newCollector() *collector {
-	return &collector{policyChanged: make(chan struct{}), blocked: make(map[string]time.Time), live: make(map[int64]map[string]int)}
+	p := policy{}
+	p.normalize()
+	return &collector{policy: p, policyChanged: make(chan struct{}), blocked: make(map[string]time.Time), live: make(map[int64]map[string]int)}
 }
 
 func (c *collector) accept(ip string, now time.Time) bool {
@@ -171,9 +223,11 @@ func (c *collector) web(token string) http.Handler {
 				return
 			}
 		}
+		if config != nil {
+			config.normalize()
+		}
 		c.Lock()
-		if config != nil && (config.Enabled != c.policy.Enabled || config.Seconds != c.policy.Seconds ||
-			!slices.Equal(config.Trackers, c.policy.Trackers)) {
+		if config != nil && !config.equal(c.policy) {
 			close(c.policyChanged)
 			c.policyChanged = make(chan struct{})
 			c.policy = *config
@@ -241,7 +295,6 @@ func main() {
 			c.Unlock()
 		}
 	}()
-	slots := make(chan struct{}, 256)
 	for {
 		conn, err := listener.AcceptTCP()
 		if err != nil {
@@ -252,11 +305,20 @@ func main() {
 			conn.Close()
 			continue
 		}
-		select {
-		case slots <- struct{}{}:
-			go func() { defer func() { <-slots }(); c.handle(conn, ip) }()
-		default:
-			conn.Close()
+		c.Lock()
+		limit := int64(c.policy.HandshakeConcurrency)
+		c.Unlock()
+		if limit <= 0 {
+			limit = 256
 		}
+		if c.handshakeActive.Add(1) > limit {
+			c.handshakeActive.Add(-1)
+			conn.Close()
+			continue
+		}
+		go func() {
+			defer c.handshakeActive.Add(-1)
+			c.handle(conn, ip)
+		}()
 	}
 }
