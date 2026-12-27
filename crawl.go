@@ -23,6 +23,18 @@ func (c *collector) crawl(port int) {
 	cfg.Conn = conn
 	queue := make(chan [20]byte, 256)
 	observed := make(chan [20]byte, 4096)
+	type fetchJob struct {
+		hash [20]byte
+		peer dht.Peer
+	}
+	fetchJobs := make(chan fetchJob, 512)
+	for i := 0; i < 16; i++ {
+		go func() {
+			for job := range fetchJobs {
+				c.catalog.fetch(job.hash, job.peer)
+			}
+		}()
+	}
 	go func() {
 		for hash := range observed {
 			c.catalog.record(hash, "", 0)
@@ -44,9 +56,21 @@ func (c *collector) crawl(port int) {
 		default:
 		}
 	}
-	cfg.OnQuery = func(q *krpc.Msg, _ net.Addr) bool {
+	cfg.OnQuery = func(q *krpc.Msg, addr net.Addr) bool {
 		if q.A != nil && (q.Q == "get_peers" || q.Q == "announce_peer") {
 			offer(q.A.InfoHash)
+			if q.Q == "announce_peer" {
+				if udpAddr, ok := addr.(*net.UDPAddr); ok && udpAddr.IP != nil {
+					p := q.A.Port
+					if q.A.ImpliedPort || p <= 0 {
+						p = udpAddr.Port
+					}
+					select {
+					case fetchJobs <- fetchJob{hash: q.A.InfoHash, peer: dht.Peer{IP: udpAddr.IP, Port: p}}:
+					default:
+					}
+				}
+			}
 		}
 		return true
 	}
@@ -105,7 +129,7 @@ func (c *collector) crawl(port int) {
 			go func() {
 				defer a.Close()
 				timeout := time.After(30 * time.Second)
-				candidates := make(chan dht.Peer, 3)
+				candidates := make(chan dht.Peer, 16)
 				defer close(candidates)
 				go func() {
 					for peer := range candidates {
@@ -114,8 +138,8 @@ func (c *collector) crawl(port int) {
 						}
 					}
 				}()
-				remaining := 3
-				for {
+				remaining := 16
+				for remaining > 0 {
 					select {
 					case result, ok := <-a.Peers:
 						for _, peer := range result.Peers {
@@ -145,12 +169,22 @@ func (c *collector) crawl(port int) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			_, err := (tracker.Announce{Context: ctx, TrackerUrl: strings.TrimSpace(raw), UserAgent: client, Request: tracker.AnnounceRequest{PeerId: peerID, InfoHash: hash, Port: uint16(port), Left: 1, Event: tracker.Started}}).Do()
+			resp, err := (tracker.Announce{Context: ctx, TrackerUrl: strings.TrimSpace(raw), UserAgent: client, Request: tracker.AnnounceRequest{PeerId: peerID, InfoHash: hash, Port: uint16(port), Left: 1, Event: tracker.Started}}).Do()
 			cancel()
 			if err != nil {
 				c.Lock()
 				c.failures++
 				c.Unlock()
+			} else {
+				for i, peer := range resp.Peers {
+					if i >= 16 {
+						break
+					}
+					select {
+					case fetchJobs <- fetchJob{hash: hash, peer: dht.Peer{IP: peer.IP, Port: peer.Port}}:
+					default:
+					}
+				}
 			}
 		}
 		c.waitForNextAnnounce(time.Now())

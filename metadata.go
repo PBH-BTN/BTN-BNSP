@@ -26,18 +26,38 @@ func sendExtension(conn net.Conn, id byte, value any) error {
 }
 
 func readExtension(conn net.Conn, id byte) []byte {
-	for i := 0; i < 16; i++ {
+	for i := 0; i < 512; i++ {
 		var n uint32
-		if binary.Read(conn, binary.BigEndian, &n) != nil || n > 65536 {
+		if binary.Read(conn, binary.BigEndian, &n) != nil || n > 4<<20 {
 			return nil
 		}
-		buf := make([]byte, n)
+		if n == 0 {
+			continue
+		}
+		if n < 2 {
+			if _, err := io.CopyN(io.Discard, conn, int64(n)); err != nil {
+				return nil
+			}
+			continue
+		}
+		var head [2]byte
+		if _, err := io.ReadFull(conn, head[:]); err != nil {
+			return nil
+		}
+		if head[0] != 20 || head[1] != id {
+			if _, err := io.CopyN(io.Discard, conn, int64(n-2)); err != nil {
+				return nil
+			}
+			continue
+		}
+		if n > 65536 {
+			return nil
+		}
+		buf := make([]byte, n-2)
 		if _, err := io.ReadFull(conn, buf); err != nil {
 			return nil
 		}
-		if n >= 2 && buf[0] == 20 && buf[1] == id {
-			return buf[2:]
-		}
+		return buf
 	}
 	return nil
 }
@@ -45,15 +65,15 @@ func readExtension(conn net.Conn, id byte) []byte {
 // BEP 9 runs separately from inbound observations. Never request file content.
 func (s *catalog) fetch(hash [20]byte, peer dht.Peer) bool {
 	ip := peer.IP
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || peer.Port < 1024 || peer.Port > 65535 {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || peer.Port <= 0 || peer.Port > 65535 {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", peer.String(), 3*time.Second)
+	conn, err := net.DialTimeout("tcp", peer.String(), 5*time.Second)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(12 * time.Second))
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
 	name, size := metadata(conn, hash)
 	if name == "" {
 		return false
