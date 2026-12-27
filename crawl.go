@@ -61,9 +61,9 @@ func (c *collector) crawl(port int) {
 			offer(q.A.InfoHash)
 			if q.Q == "announce_peer" {
 				if udpAddr, ok := addr.(*net.UDPAddr); ok && udpAddr.IP != nil {
-					p := q.A.Port
-					if q.A.ImpliedPort || p <= 0 {
-						p = udpAddr.Port
+					p := udpAddr.Port
+					if !q.A.ImpliedPort && q.A.Port != nil && *q.A.Port > 0 {
+						p = *q.A.Port
 					}
 					select {
 					case fetchJobs <- fetchJob{hash: q.A.InfoHash, peer: dht.Peer{IP: udpAddr.IP, Port: p}}:
