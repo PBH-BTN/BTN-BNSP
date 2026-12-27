@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,7 +39,8 @@ type policy struct {
 }
 
 type collector struct {
-	policy policy
+	policy        policy
+	policyChanged chan struct{}
 	sync.Mutex
 	blocked                         map[string]time.Time
 	live                            map[int64]map[string]int
@@ -47,7 +49,7 @@ type collector struct {
 }
 
 func newCollector() *collector {
-	return &collector{blocked: make(map[string]time.Time), live: make(map[int64]map[string]int)}
+	return &collector{policyChanged: make(chan struct{}), blocked: make(map[string]time.Time), live: make(map[int64]map[string]int)}
 }
 
 func (c *collector) accept(ip string, now time.Time) bool {
@@ -124,7 +126,9 @@ func (c *collector) handle(conn net.Conn, ip string) {
 
 var page = template.Must(template.New("status").Parse(`<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=15><title>BTN-BNSP</title>
 <style>body{font:16px system-ui;max-width:44rem;margin:5vh auto;padding:1rem;background:#111827;color:#eef}h1,b{color:#5eead4}td{padding:.4rem 2rem .4rem 0}</style>
-<h1>BTN-BNSP</h1>Announce attempts <b>{{.Attempts}}</b> · Tracker errors <b>{{.Errors}}</b> · Handshakes <b>{{.Total}}</b> · Cooling down <b>{{.Blocked}}</b>
+<h1>BTN-BNSP</h1>
+<p>{{if not .Seconds}}Waiting for Sparkle policy{{else if .Enabled}}Collecting · {{.Seconds}}s interval · {{.Trackers}} trackers{{else}}Paused by Sparkle{{end}}</p>
+Announce attempts <b>{{.Attempts}}</b> · Tracker errors <b>{{.Errors}}</b> · Handshakes <b>{{.Total}}</b> · Cooling down <b>{{.Blocked}}</b>
 <h2>Pending observations</h2><table>{{range $key,$value:=.Counts}}<tr><td>{{$key}}</td><td>{{$value}}</td></tr>{{else}}No observations yet{{end}}</table>`))
 
 func (c *collector) web(token string) http.Handler {
@@ -137,7 +141,10 @@ func (c *collector) web(token string) http.Handler {
 				totals[k] += v
 			}
 		}
-		data := map[string]any{"Counts": totals, "Attempts": c.announces, "Errors": c.failures, "Total": c.handshakes, "Blocked": len(c.blocked)}
+		data := map[string]any{
+			"Enabled": c.policy.Enabled, "Seconds": c.policy.Seconds, "Trackers": len(c.policy.Trackers),
+			"Counts": totals, "Attempts": c.announces, "Errors": c.failures, "Total": c.handshakes, "Blocked": len(c.blocked),
+		}
 		c.Unlock()
 		page.Execute(w, data)
 	})
@@ -153,13 +160,18 @@ func (c *collector) web(token string) http.Handler {
 		var config *policy
 		if r.PathValue("action") == "snapshot" && r.ContentLength != 0 {
 			config = new(policy)
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(config) != nil || config.Seconds < 5 || config.Seconds > 3600 || len(config.Trackers) > 8 {
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			if decoder.Decode(config) != nil || decoder.Decode(new(policy)) != io.EOF ||
+				config.Seconds < 5 || config.Seconds > 3600 || len(config.Trackers) > 8 {
 				w.WriteHeader(400)
 				return
 			}
 		}
 		c.Lock()
-		if config != nil {
+		if config != nil && (config.Enabled != c.policy.Enabled || config.Seconds != c.policy.Seconds ||
+			!slices.Equal(config.Trackers, c.policy.Trackers)) {
+			close(c.policyChanged)
+			c.policyChanged = make(chan struct{})
 			c.policy = *config
 		}
 		if r.PathValue("action") != "snapshot" {
@@ -200,7 +212,6 @@ func main() {
 	if err := c.catalog.open(); err != nil {
 		log.Fatal(err)
 	}
-	c.policy = cfg.Policy
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{Port: cfg.Port})
 	if err != nil {
 		log.Fatal(err)

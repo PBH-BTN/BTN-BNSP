@@ -14,7 +14,7 @@ func TestConfig(t *testing.T) {
 	load := func(args ...string) (config, error) {
 		return loadConfig(flag.NewFlagSet("test", flag.ContinueOnError), args)
 	}
-	if cfg, err := load(); err != nil || cfg.Token != "generated-for-test" || !cfg.Policy.Enabled || cfg.Port != 6881 {
+	if cfg, err := load(); err != nil || cfg.Token != "generated-for-test" || cfg.Port != 6881 {
 		t.Fatal("defaults", err)
 	}
 	if _, err := load("-config", "missing.yml"); err == nil {
@@ -28,16 +28,15 @@ func TestConfig(t *testing.T) {
 	}
 	write("enabled: false\nseconds: 30\ntrackers: []\nport: 7000\ntoken: configured-for-test\n")
 	cfg, err := load()
-	if err != nil || cfg.Policy.Enabled || cfg.Policy.Seconds != 30 || len(cfg.Policy.Trackers) != 0 ||
-		cfg.Port != 7000 || cfg.Token != "configured-for-test" || cfg.DB != "torrents.sqlite" {
+	if err != nil || cfg.Port != 7000 || cfg.Token != "configured-for-test" || cfg.DB != "torrents.sqlite" {
 		t.Fatal("YAML overrides", err)
 	}
 	t.Setenv("BNSP_TOKEN", "environment-for-test")
-	cfg, err = load("-config", "config.yml", "-port", "6881", "-trackers", "udp://example.org:80")
-	if err != nil || cfg.Token != "environment-for-test" || cfg.Port != 6881 || len(cfg.Policy.Trackers) != 1 {
+	cfg, err = load("-config", "config.yml", "-port", "6881")
+	if err != nil || cfg.Token != "environment-for-test" || cfg.Port != 6881 {
 		t.Fatal("explicit overrides", err)
 	}
-	for _, body := range []string{"seconds: 4", "port: 65536", "typo: 10", "seconds: secret-value", "enabled: true\n---\nport: 1"} {
+	for _, body := range []string{"port: 65536", "typo: 10", "port: secret-value", "enabled: true\n---\nport: 1"} {
 		write(body)
 		if _, err := load(); err == nil || strings.Contains(err.Error(), "secret-value") {
 			t.Fatal("invalid configuration not safely rejected")

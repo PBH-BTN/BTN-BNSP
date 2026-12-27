@@ -88,7 +88,7 @@ func (c *collector) crawl(port int) {
 	index := 0
 	for hash := range queue {
 		c.Lock()
-		cfg := c.policy
+		cfg, changed := c.policy, c.policyChanged
 		c.Unlock()
 		if !cfg.Enabled || recent[hash] {
 			continue
@@ -134,7 +134,13 @@ func (c *collector) crawl(port int) {
 				}
 			}()
 		}
+	trackers:
 		for _, raw := range cfg.Trackers {
+			select {
+			case <-changed:
+				break trackers
+			default:
+			}
 			if strings.TrimSpace(raw) == "" {
 				continue
 			}
@@ -147,6 +153,24 @@ func (c *collector) crawl(port int) {
 				c.Unlock()
 			}
 		}
-		time.Sleep(time.Duration(cfg.Seconds) * time.Second)
+		c.waitForNextAnnounce(time.Now())
+	}
+}
+
+// Recalculate the remaining delay when Sparkle changes the interval.
+func (c *collector) waitForNextAnnounce(last time.Time) {
+	for {
+		c.Lock()
+		cfg, changed := c.policy, c.policyChanged
+		c.Unlock()
+		delay := time.Duration(cfg.Seconds)*time.Second - time.Since(last)
+		if !cfg.Enabled || delay <= 0 {
+			return
+		}
+		select {
+		case <-changed:
+		case <-time.After(delay):
+			return
+		}
 	}
 }

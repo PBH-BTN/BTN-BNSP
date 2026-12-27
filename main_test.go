@@ -78,3 +78,42 @@ func TestPull(t *testing.T) {
 		t.Fatal("concurrent samples")
 	}
 }
+
+func TestRemotePolicy(t *testing.T) {
+	c := newCollector()
+	handler := c.web("test")
+	apply := func(token, body string) int {
+		r := httptest.NewRequest("POST", "/v1/snapshot", bytes.NewBufferString(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	now := time.Now()
+	enable := `{"enabled":true,"seconds":20,"trackers":["udp://example.org:80"]}`
+	if c.accept("a", now) || apply("bad", enable) != 401 || c.accept("b", now) {
+		t.Fatal("collection before authenticated policy")
+	}
+	if apply("test", enable) != 204 || !c.accept("c", now) || c.policy.Seconds != 20 || len(c.policy.Trackers) != 1 {
+		t.Fatal("policy not applied")
+	}
+	if apply("test", `{"enabled":false,"seconds":1}`) != 400 || !c.accept("d", now) {
+		t.Fatal("invalid update replaced active policy")
+	}
+	done := make(chan struct{})
+	go func() {
+		c.waitForNextAnnounce(time.Now().Add(-10 * time.Second))
+		close(done)
+	}()
+	if apply("test", `{"enabled":true,"seconds":5,"trackers":[]}`) != 204 {
+		t.Fatal("interval update failed")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("old interval retained")
+	}
+	if apply("test", `{"enabled":false,"seconds":60,"trackers":[]}`) != 204 || c.accept("e", now) || len(c.policy.Trackers) != 0 {
+		t.Fatal("remote pause ignored")
+	}
+}

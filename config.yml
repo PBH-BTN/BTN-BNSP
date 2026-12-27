@@ -1,9 +1,4 @@
-# 启动时使用。Sparkle 下发的策略会在内存中覆盖以下三项，不改写本文件。
-enabled: true
-seconds: 10  # 宣告间隔，5–3600 秒
-trackers:    # 最多 8 个；仅使用 DHT 时写成 trackers: []
-  - udp://tracker.opentrackr.org:1337/announce
-
+# 采集策略由 Sparkle 后台「应用 → BT 扩展协议分析」统一下发。
 # 以下为直接运行时的默认值。Compose 通过启动参数设置端口、监听地址和数据库路径。
 port: 6881
 web: "127.0.0.1:8080"
