@@ -13,7 +13,7 @@ docker compose up -d --build
 
 访问 http://127.0.0.1:8080/ 查看仪表盘。请放行并转发 6881 的 TCP 和 UDP 端口。管理端口仅映射到本机，远程 Sparkle 请通过 HTTPS 反向代理访问。
 
-首次启动自动生成节点令牌。运行以下命令读取令牌，填入 Sparkle 后台「应用 → BT 扩展协议分析」的节点配置，请勿公开：
+默认配置下首次启动自动生成节点令牌。运行以下命令读取令牌，填入 Sparkle 后台「应用 → BT 扩展协议分析」的节点配置，请勿公开：
 
 ```sh
 docker compose exec bnsp cat /data/token
@@ -23,13 +23,34 @@ SQLite 和自动生成的令牌保存在命名卷 `data`，重建容器时保留
 
 可选配置写在仓库根目录的 `.env`，修改后重新执行启动命令：
 
+- `BNSP_CONFIG` 指定要挂载的本机 YAML 文件，默认 `./config.yml`。
 - `BNSP_PORT` 默认 6881，同时更改 TCP、UDP 监听端口、宿主机映射和对外宣告端口。
 - `BNSP_WEB_PORT` 默认 8080，设置本机管理端口。
 - `BNSP_TOKEN` 指定已有令牌时优先使用该值，跳过自动生成。此时以配置值为准，卷内旧令牌不会被覆盖。
 
+## YAML 配置
+
+程序启动时读取当前目录的 [config.yml](config.yml)。直接运行时可用 `-config /path/to/node.yml` 指定其他文件。未指定文件且默认文件不存在时沿用内置默认值。修改后重启生效。
+
+建议将 `config.yml` 复制为 `config.local.yml`，在 `.env` 中写入 `BNSP_CONFIG=./config.local.yml`，避免本地改动影响后续拉取。两个本地文件均已加入 Git 忽略列表。Compose 以只读方式挂载配置，修改后运行 `docker compose up -d --force-recreate`。
+
+| 字段 | 作用 |
+| --- | --- |
+| `enabled` | 启动时是否采集，默认开启 |
+| `seconds` | 宣告间隔，5–3600 秒 |
+| `trackers` | 最多 8 个 Tracker 地址，空列表 `[]` 表示只用 DHT |
+| `port` | 直接运行的 TCP 和 UDP 端口 |
+| `web` | 直接运行的管理监听地址 |
+| `db` | 直接运行的 SQLite 路径 |
+| `token` | 节点令牌，仅建议在私有配置中填写 |
+
+Sparkle 下发的策略会覆盖内存中的 `enabled`、`seconds` 和 `trackers`，不会修改文件。命令行参数优先于 YAML。Compose 固定传入 `-port`、`-web` 和 `-db`，请通过上面的环境变量调整映射端口。
+
+令牌依次取自非空的 `BNSP_TOKEN`、YAML 的 `token` 和 Docker 卷中的自动令牌。使用前两种方式时，`/data/token` 中的值不生效。直接运行时必须提供环境变量或 YAML 令牌。
+
 ## 直接运行
 
-从 Actions 的 Build 任务下载对应系统的 artifact，或运行 `go build -o btn-bnsp .`。为每个节点设置独立的环境变量 `BNSP_TOKEN`（16–256 个不含空格的可打印 ASCII 字符，建议随机生成），然后启动：
+从 Actions 的 Build 任务下载对应系统的 artifact，或运行 `go build -o btn-bnsp .`。为每个节点设置独立的 `BNSP_TOKEN` 或 YAML 令牌（16–256 个不含空格的可打印 ASCII 字符，建议随机生成），然后启动：
 
 ```sh
 ./btn-bnsp -port 6881 -web 127.0.0.1:8080 -db torrents.sqlite
