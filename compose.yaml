@@ -1,5 +1,6 @@
 services:
   bnsp:
+    image: ghcr.io/pbh-btn/btn-bnsp:latest
     build: .
     restart: unless-stopped
     environment:
